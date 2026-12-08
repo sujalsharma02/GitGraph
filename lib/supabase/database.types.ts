@@ -429,11 +429,33 @@ export type Database = {
           },
         ]
       }
+      guest_explain_usage: {
+        Row: {
+          count: number
+          ip_hash: string
+          updated_at: string
+        }
+        Insert: {
+          count?: number
+          ip_hash: string
+          updated_at?: string
+        }
+        Update: {
+          count?: number
+          ip_hash?: string
+          updated_at?: string
+        }
+        Relationships: []
+      }
     }
     Views: {
       [_ in never]: never
     }
     Functions: {
+      consume_guest_explain: {
+        Args: { p_ip_hash: string; p_limit?: number }
+        Returns: { allowed: boolean; remaining: number; used: number }[]
+      }
       insert_edges: {
         Args: { p_analysis_id: string; p_edges: Json }
         Returns: number

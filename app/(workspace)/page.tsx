@@ -1,5 +1,6 @@
 import { auth } from "@clerk/nextjs/server";
 import { connection } from "next/server";
+import { GuestWorkspace } from "@/components/guest-workspace";
 import { AnalysisRow, type RowData } from "@/components/progress/analysis-row";
 import { StateMark } from "@/components/state-mark";
 import { SubmitForm } from "@/components/submit-form";
@@ -27,7 +28,8 @@ type Tally = Status | "stale";
 const TALLY_ORDER: Tally[] = ["running", "queued", "stale", "complete", "failed"];
 
 export default async function DashboardPage() {
-  const { sessionClaims } = await auth();
+  const { userId, sessionClaims } = await auth();
+  if (!userId) return <GuestWorkspace />;
 
   // Read off the token, never fetched from Clerk. If the claim is missing the
   // session token hasn't been customised yet, and that should be obvious.

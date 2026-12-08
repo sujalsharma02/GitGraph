@@ -8,6 +8,8 @@ import {
   repositoryHeadAction,
   type HeadResult,
 } from "@/app/(workspace)/analyses/[id]/actions";
+import { guestExplainAction } from "@/app/(workspace)/guest-actions";
+import type { FileInput, FolderInput, NeighbourFacts } from "@/lib/ai/prompts";
 import { foldDirectories } from "@/lib/graph/fold";
 import type { Selection } from "@/lib/graph/highlight";
 import type { Direction } from "@/lib/graph/reach";
@@ -35,6 +37,7 @@ export function AnalysisView({
   analysisId,
   commitSha,
   repository,
+  guestRepo,
 }: {
   files: ParsedFile[];
   edges: Edge[];
@@ -45,6 +48,7 @@ export function AnalysisView({
   analysisId: string;
   commitSha: string;
   repository: Omit<RepositoryFacts, "routes">;
+  guestRepo?: { owner: string; name: string };
 }) {
   const folding = useMemo(() => foldDirectories(files), [files]);
   const byPath = useMemo(() => new Map(files.map((f) => [f.path, f])), [files]);
@@ -74,6 +78,26 @@ export function AnalysisView({
     (target: ExplainTarget) => {
       const key = targetKey(target);
       setExplanations((prev) => new Map(prev).set(key, { status: "loading" }));
+
+      if (guestRepo) {
+        void (async () => {
+          const result =
+            target.kind === "file"
+              ? await guestExplainAction({
+                  kind: "file",
+                  repository: guestRepo,
+                  commitSha,
+                  file: buildGuestFileInput(target.path, byPath, edges),
+                })
+              : await guestExplainAction({
+                  kind: "folder",
+                  folder: buildGuestFolderInput(target.dir, files, edges),
+                });
+          setExplanations((prev) => new Map(prev).set(key, result.ok ? { status: "done", result } : { status: "error", error: result.error }));
+        })();
+        return;
+      }
+
       setFreshness((prev) => new Map(prev).set(key, { status: "checking" }));
 
       void (async () => {
@@ -101,7 +125,7 @@ export function AnalysisView({
         setFreshness((prev) => new Map(prev).set(key, state));
       })();
     },
-    [analysisId],
+    [analysisId, byPath, commitSha, edges, files, guestRepo],
   );
 
   const toggleCategory = useCallback((c: string) => setCategory((prev) => (prev === c ? null : c)), []);
@@ -256,4 +280,51 @@ function CentreTab({ label, count, on, onClick }: { label: string; count?: numbe
       {count !== undefined && <span className="ml-1 text-fg-muted tabular-nums">{count}</span>}
     </button>
   );
+}
+
+function buildGuestFileInput(path: string, byPath: ReadonlyMap<string, ParsedFile>, edges: readonly Edge[]): FileInput {
+  const file = byPath.get(path);
+  const toNeighbours = (list: Edge[], key: "target" | "source"): NeighbourFacts[] => {
+    const grouped = new Map<string, NeighbourFacts>();
+    for (const e of list) {
+      const peerPath = e[key];
+      const peer = byPath.get(peerPath);
+      const existing = grouped.get(peerPath);
+      if (existing) {
+        if (!existing.kinds.includes(e.kind)) existing.kinds.push(e.kind);
+        existing.typeOnly = existing.typeOnly && e.typeOnly;
+      } else {
+        grouped.set(peerPath, {
+          path: peerPath,
+          role: peer?.role ?? null,
+          exports: peer?.exports ?? [],
+          kinds: [e.kind],
+          typeOnly: e.typeOnly,
+        });
+      }
+    }
+    return [...grouped.values()].sort((a, b) => a.path.localeCompare(b.path));
+  };
+  return {
+    path,
+    hash: file?.hash ?? "",
+    role: file?.role ?? null,
+    reachedBy: file?.reachedBy ?? null,
+    exports: file?.exports ?? [],
+    imports: toNeighbours(edges.filter((e) => e.source === path), "target"),
+    importedBy: toNeighbours(edges.filter((e) => e.target === path), "source"),
+  };
+}
+
+function buildGuestFolderInput(dir: string, files: readonly ParsedFile[], edges: readonly Edge[]): FolderInput {
+  const inDir = files.filter((f) => f.module === dir || (dir !== "." && f.path.startsWith(`${dir}/`)));
+  const memberSet = new Set(inDir.map((f) => f.path));
+  return {
+    dir,
+    files: inDir
+      .map((f) => ({ path: f.path, hash: f.hash, role: f.role, exports: f.exports, fanIn: f.fanIn, fanOut: f.fanOut }))
+      .sort((a, b) => a.path.localeCompare(b.path)),
+    incoming: edges.filter((e) => !memberSet.has(e.source) && memberSet.has(e.target)).map((e) => ({ from: e.source, to: e.target })),
+    outgoing: edges.filter((e) => memberSet.has(e.source) && !memberSet.has(e.target)).map((e) => ({ from: e.source, to: e.target })),
+  };
 }
