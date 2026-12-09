@@ -22,19 +22,53 @@ export function tracingStatus(): TracingStatus {
   return { on: true, project: process.env.LANGSMITH_PROJECT?.trim() || "default" };
 }
 
-let client: OpenAI | null = null;
+let primaryClient: OpenAI | null = null;
+let fallbackClient: OpenAI | null = null;
+
+function buildGroqClient(apiKey: string): OpenAI {
+  return wrapOpenAI(
+    new OpenAI({ apiKey, baseURL: "https://api.groq.com/openai/v1" }),
+    { tracingEnabled: tracingStatus().on },
+  );
+}
 
 // Built on first use rather than at import, so a missing key fails the call
 // that needed it with a message saying so, not the server's boot.
 export function ai(): OpenAI {
-  if (client) return client;
-  const apiKey = process.env.GROQ_API_KEY?.trim();
+  if (primaryClient) return primaryClient;
+  const apiKey = process.env.GROQ_API_KEY?.trim() || process.env.GROQ_API_KEY_FALLBACK?.trim();
   if (!apiKey) throw new Error("GROQ_API_KEY isn't set in .env.local, so nothing can be explained");
-  client = wrapOpenAI(
-    new OpenAI({ apiKey, baseURL: "https://api.groq.com/openai/v1" }),
-    { tracingEnabled: tracingStatus().on },
-  );
-  return client;
+  primaryClient = buildGroqClient(apiKey);
+  return primaryClient;
+}
+
+function fallbackAi(): OpenAI | null {
+  if (fallbackClient) return fallbackClient;
+  const primaryKey = process.env.GROQ_API_KEY?.trim();
+  const fallbackKey = process.env.GROQ_API_KEY_FALLBACK?.trim();
+  if (!primaryKey || !fallbackKey || fallbackKey === primaryKey) return null;
+  fallbackClient = buildGroqClient(fallbackKey);
+  return fallbackClient;
+}
+
+const FALLBACK_STATUSES = new Set([401, 402, 403, 429, 500, 502, 503]);
+
+/**
+ * Runs an AI call with `GROQ_API_KEY` and automatically falls back to
+ * `GROQ_API_KEY_FALLBACK` (when configured) on auth, quota, rate-limit, or 5xx errors.
+ */
+export async function withGroqFallback<T>(run: (client: OpenAI) => Promise<T>): Promise<T> {
+  try {
+    return await run(ai());
+  } catch (error) {
+    const status = typeof error === "object" && error !== null && "status" in error ? Number(error.status) : NaN;
+    const backup = fallbackAi();
+    if (backup && FALLBACK_STATUSES.has(status)) {
+      console.warn(`Primary Groq key failed (${status}); retrying with GROQ_API_KEY_FALLBACK.`);
+      return await run(backup);
+    }
+    throw error;
+  }
 }
 
 /**

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { isModelRole, MODEL_ROLES, type ModelRole } from "../roles.ts";
 import { traceable } from "langsmith/traceable";
-import { ai, MODELS, traceConfig } from "./client.ts";
+import { MODELS, traceConfig, withGroqFallback } from "./client.ts";
 import {
   CLASSIFY_SYSTEM,
   classifyMessage,
@@ -77,26 +77,28 @@ export async function classifyFile(input: ClassifyInput, deps: { cache: Cache; s
     const hit = await deps.cache.read(key);
     if (hit !== null) return { role: parseRole(hit), cached: true };
     const excerpt = (await deps.source()).split("\n").slice(0, EXCERPT_LINES).join("\n");
-    const response = await ai().chat.completions.create({
-      model,
-      messages: [
-        { role: "system", content: CLASSIFY_SYSTEM },
-        { role: "user", content: classifyMessage(question, excerpt) },
-      ],
-      response_format: {
-        type: "json_schema",
-        json_schema: {
-          name: "file_role",
-          strict: true,
-          schema: {
-            type: "object",
-            properties: { role: { type: "string", enum: [...MODEL_ROLES, NONE] } },
-            required: ["role"],
-            additionalProperties: false,
+    const response = await withGroqFallback((client) =>
+      client.chat.completions.create({
+        model,
+        messages: [
+          { role: "system", content: CLASSIFY_SYSTEM },
+          { role: "user", content: classifyMessage(question, excerpt) },
+        ],
+        response_format: {
+          type: "json_schema",
+          json_schema: {
+            name: "file_role",
+            strict: true,
+            schema: {
+              type: "object",
+              properties: { role: { type: "string", enum: [...MODEL_ROLES, NONE] } },
+              required: ["role"],
+              additionalProperties: false,
+            },
           },
         },
-      },
-    });
+      }),
+    );
     const answer = readRole(response.choices[0]?.message.content ?? null);
     // Parsed before caching, so a refused answer is never stored and served.
     const role = parseRole(answer);
@@ -123,13 +125,15 @@ function readRole(content: string | null): string {
 }
 
 async function complete(model: string, system: string, user: string): Promise<string> {
-  const response = await ai().chat.completions.create({
-    model,
-    messages: [
-      { role: "system", content: system },
-      { role: "user", content: user },
-    ],
-  });
+  const response = await withGroqFallback((client) =>
+    client.chat.completions.create({
+      model,
+      messages: [
+        { role: "system", content: system },
+        { role: "user", content: user },
+      ],
+    }),
+  );
   const body = response.choices[0]?.message.content?.trim();
   if (!body) throw new Error(`${model} returned an empty answer (finish reason: ${response.choices[0]?.finish_reason ?? "none"})`);
   return body;
